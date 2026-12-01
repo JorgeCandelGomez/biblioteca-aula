@@ -2,7 +2,7 @@
 
 Solo se ejecutan si existe la variable TEST_DATABASE_URL (en el CI, el job «integracion»).
 En tu PC se saltan. No usan DATABASE_URL a propósito: la de tu .env apunta a una base de
-datos con datos que no hay que tocar.
+datos con datos que no hay que tocar. Lo que sea
 """
 import os
 import uuid
