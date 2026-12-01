@@ -1,4 +1,4 @@
-"""Biblioteca del aula: aplicación web sencilla para gestionar libros."""
+"""Biblioteca del aula:  Cambio aplicación web sencilla para gestionar libros."""
 import os
 import socket
 import sys
