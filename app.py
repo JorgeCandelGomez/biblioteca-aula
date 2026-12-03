@@ -46,6 +46,10 @@ def conectar():
                    creado TIMESTAMP DEFAULT now()
                )"""
         )
+        # Migraciones: cambios en la tabla posteriores a su creación.
+        # Son idempotentes: si la columna ya existe, PostgreSQL no hace nada.
+        conn.execute("ALTER TABLE libros ADD COLUMN IF NOT EXISTS genero TEXT")
+        conn.execute("ALTER TABLE libros ALTER COLUMN genero SET NOT NULL")
         conn.commit()
         tabla_creada = True
     return conn
@@ -76,10 +80,27 @@ def lista():
         # IMPORTANTE: los valores se pasan con %s y como parámetros aparte, nunca
         # pegados al texto de la consulta, para evitar la inyección SQL.
         libros = conn.execute(
-            "SELECT * FROM libros WHERE titulo ILIKE %s OR autor ILIKE %s ORDER BY id",
-            (f"%{q}%", f"%{q}%"),
+            "SELECT * FROM libros WHERE titulo ILIKE %s OR autor ILIKE %s OR genero ILIKE %s ORDER BY id",
+            (f"%{q}%", f"%{q}%", f"%{q}%"),
         ).fetchall()
     return render_template("lista.html", libros=libros, q=q)
+
+
+@app.route("/estadisticas")
+def estadisticas():
+    with conectar() as conn:
+        datos = conn.execute(
+            """SELECT COUNT(*) AS total,
+                      COUNT(*) FILTER (WHERE prestado) AS prestados,
+                      COUNT(*) FILTER (WHERE NOT prestado) AS disponibles,
+                      COUNT(DISTINCT autor) AS autores
+               FROM libros"""
+        ).fetchone()
+        # Los libros sin año no cuentan para el más antiguo
+        antiguo = conn.execute(
+            "SELECT titulo, anio FROM libros WHERE anio IS NOT NULL ORDER BY anio LIMIT 1"
+        ).fetchone()
+    return render_template("estadisticas.html", datos=datos, antiguo=antiguo)
 
 
 @app.route("/nuevo", methods=["GET", "POST"])
@@ -87,12 +108,15 @@ def nuevo():
     if request.method == "POST":
         titulo = request.form.get("titulo", "").strip()
         autor = request.form.get("autor", "").strip()
+        genero = request.form.get("genero", "").strip() or None  # vacío -> NULL
         errores, anio = validar(titulo, autor, request.form.get("anio", "").strip())
+        if not genero:
+            errores.append("El género es obligatorio.")
         if not errores:
             with conectar() as conn:
                 conn.execute(
-                    "INSERT INTO libros (titulo, autor, anio) VALUES (%s, %s, %s)",
-                    (titulo, autor, anio),
+                    "INSERT INTO libros (titulo, autor, anio, genero) VALUES (%s, %s, %s, %s)",
+                    (titulo, autor, anio, genero),
                 )
             flash("Libro añadido correctamente.")
             return redirect(url_for("lista"))
@@ -111,12 +135,15 @@ def editar(id):
         if request.method == "POST":
             titulo = request.form.get("titulo", "").strip()
             autor = request.form.get("autor", "").strip()
+            genero = request.form.get("genero", "").strip() or None  # vacío -> NULL
             errores, anio = validar(titulo, autor, request.form.get("anio", "").strip())
             prestado = request.form.get("prestado") == "on"
+            if not genero:
+                errores.append("El género es obligatorio.")
             if not errores:
                 conn.execute(
-                    "UPDATE libros SET titulo = %s, autor = %s, anio = %s, prestado = %s WHERE id = %s",
-                    (titulo, autor, anio, prestado, id),
+                    "UPDATE libros SET titulo = %s, autor = %s, anio = %s, genero = %s, prestado = %s WHERE id = %s",
+                    (titulo, autor, anio, genero, prestado, id),
                 )
                 flash("Libro modificado correctamente.")
                 return redirect(url_for("lista"))
@@ -133,6 +160,24 @@ def borrar(id):
     flash("Libro borrado.")
     return redirect(url_for("lista"))
 
+
+@app.route("/prestar/<int:id>", methods=["POST"])
+def prestar(id):
+    with conectar() as conn:
+        # NOT prestado invierte el valor; RETURNING devuelve cómo ha quedado
+        fila = conn.execute(
+            "UPDATE libros SET prestado = NOT prestado WHERE id = %s RETURNING prestado",
+            (id,),
+        ).fetchone()
+    if fila is None:
+        flash("Ese libro no existe.")
+    elif fila["prestado"]:
+        flash("Libro prestado.")
+    else:
+        flash("Libro devuelto.")
+    return redirect(url_for("lista"))
+
+
 @app.route("/health")
 def health():
     """Para Docker y para el despliegue: ¿la app está viva y llega a la base de datos?"""
@@ -145,10 +190,14 @@ def health():
         return {"status": "error", "db": "unreachable"}, 503
     return {"status": "ok", "db": "ok"}, 200
 
+
 @app.context_processor
 def datos_comunes():
     """Variables disponibles en todas las plantillas (para el pie de página)."""
-    return {"maquina": socket.gethostname()}
+    return {
+        "maquina": socket.gethostname(),
+        "version": os.environ.get("APP_VERSION", "desarrollo"),
+    }
 
 
 @app.errorhandler(psycopg.Error)
